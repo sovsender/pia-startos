@@ -55,7 +55,15 @@ export const main = sdk.setupMain(async ({ effects }) => {
             ['/usr/local/bin/pia-health'],
             relay,
             {
-              message: () => i18n('The PIA tunnel is up'),
+              // The script names the forwarded port as "forwarded port <n>".
+              message: (out) => {
+                const port = out.match(/forwarded port (\d+)/)?.[1]
+                return port
+                  ? i18n('The PIA tunnel is up. Forwarded port: ${port}', {
+                      port,
+                    })
+                  : i18n('The PIA tunnel is up')
+              },
               errorMessage: i18n('The PIA tunnel is not up'),
             },
           ),

@@ -19,7 +19,8 @@ export const showGatewayConfig = sdk.Action.withoutInput(
     visibility: 'enabled',
   }),
   async ({ effects }) => {
-    const keys = staticKeys(await readStore())
+    const current = await readStore()
+    const keys = staticKeys(current)
     const endpoint = await sdk.host
       .getBridgeAddress(effects, {
         hostId: relayHostId,
@@ -36,9 +37,13 @@ export const showGatewayConfig = sdk.Action.withoutInput(
     return {
       version: '1' as const,
       title: i18n('Gateway Config'),
-      message: i18n(
-        'Import this under System → Gateways, then choose that gateway on the Outbound Traffic tab of each service you want to send through PIA.',
-      ),
+      message: current.portForwarding
+        ? i18n(
+            'Port forwarding is on, so this config marks the gateway as accepting inbound connections. If the gateway is already in StartOS, choose Update config from its menu under System → Gateways and paste this; otherwise import it there. Then choose the gateway on the Outbound Traffic tab of each service you want to send through PIA.',
+          )
+        : i18n(
+            'Import this under System → Gateways, then choose that gateway on the Outbound Traffic tab of each service you want to send through PIA.',
+          ),
       result: {
         type: 'group' as const,
         value: [
@@ -46,7 +51,7 @@ export const showGatewayConfig = sdk.Action.withoutInput(
             type: 'multiline' as const,
             name: i18n('Gateway config'),
             description: null,
-            value: renderGatewayConfig(keys, endpoint),
+            value: renderGatewayConfig(keys, endpoint, current.portForwarding),
             masked: true,
             copyable: true,
             qr: false,

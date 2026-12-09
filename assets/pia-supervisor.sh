@@ -8,6 +8,11 @@
 #        token expires. It reconnects (to the next server) when the tunnel stops
 #        handshaking.
 #
+# With port forwarding on, it also asks PIA for a forwarded port, keeps it
+# bound every 15 minutes, and forwards that port from `pia` to the StartOS end
+# of wg0. The port's signed payload is kept in $PF_FILE and reused across
+# reconnects until it nears expiry, so the port stays the same.
+#
 # Everything that arrives on wg0 is forwarded out `pia` and nowhere else. The
 # firewall policy and the routing table are installed before wg0 exists, so no
 # packet can leave by another route while PIA is down.
@@ -20,7 +25,13 @@ PIA_CONF=/run/pia.conf
 CA=/usr/local/share/pia/ca.rsa.4096.crt
 SERVERLIST_URL='https://serverlist.piaservers.net/vpninfo/servers/v6'
 TOKEN_URL='https://www.privateinternetaccess.com/api/client/v2/token'
+PF_FILE=/data/pia-pf.json
+CLIENT_ADDRESS=10.45.0.2
 TABLE=51888
+PF_RULE_PRIORITY=99
+PF_BIND_SECONDS=900
+PF_REUSE_MARGIN=86400 # get a new port when the old one expires within a day
+PF_RETRY_SECONDS=300
 RENEW_SECONDS=${PIA_RENEW_SECONDS:-43200} # 12 hours, half of PIA's token life
 STALE_SECONDS=180
 GRACE_SECONDS=60
@@ -30,6 +41,13 @@ connected_at=0
 renew_at=0
 region_name=""
 server_ip=""
+server_cn=""
+region_pf=true
+pia_token=""
+pf_port=0
+pf_expires=""
+pf_message=""
+pf_bind_at=0
 attempt=0
 stopping=0
 
@@ -45,7 +63,10 @@ write_status() {
     --arg server "$server_ip" \
     --argjson connectedAt "$connected_at" \
     --argjson renewAt "$renew_at" \
-    '{state: $state, message: $message, regionName: $regionName, server: $server, connectedAt: $connectedAt, renewAt: $renewAt}' \
+    --argjson forwardedPort "$pf_port" \
+    --arg portExpiresAt "$pf_expires" \
+    --arg portMessage "$pf_message" \
+    '{state: $state, message: $message, regionName: $regionName, server: $server, connectedAt: $connectedAt, renewAt: $renewAt, forwardedPort: $forwardedPort, portExpiresAt: $portExpiresAt, portMessage: $portMessage}' \
     >"$tmp" 2>/dev/null && mv "$tmp" "$STATUS"
 }
 
@@ -77,6 +98,14 @@ setup_firewall() {
     --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
   iptables -t nat -A POSTROUTING -o pia -j MASQUERADE
 
+  # Port forwarding: connections to the forwarded port arriving on `pia` go to
+  # the StartOS end of wg0. The chains stay empty until a port is bound.
+  iptables -t nat -N PIA_PF 2>/dev/null || iptables -t nat -F PIA_PF
+  iptables -t nat -D PREROUTING -i pia -j PIA_PF 2>/dev/null || true
+  iptables -t nat -A PREROUTING -i pia -j PIA_PF
+  iptables -N PIA_PF 2>/dev/null || iptables -F PIA_PF
+  iptables -A FORWARD -i pia -o wg0 -j PIA_PF
+
   # Traffic from wg0 uses its own table. With `pia` down the table is empty and
   # the second rule makes the lookup fail, so it never falls through to eth0.
   ip rule del priority 100 2>/dev/null || true
@@ -85,7 +114,17 @@ setup_firewall() {
   ip rule add iif wg0 unreachable priority 101
 }
 
+clear_port_forward() {
+  iptables -t nat -F PIA_PF 2>/dev/null || true
+  iptables -F PIA_PF 2>/dev/null || true
+  ip rule del priority "$PF_RULE_PRIORITY" 2>/dev/null || true
+  pf_port=0
+  pf_expires=""
+  pf_bind_at=0
+}
+
 teardown_pia() {
+  clear_port_forward
   ip route flush table "$TABLE" 2>/dev/null || true
   wg-quick down "$PIA_CONF" >/dev/null 2>&1 || true
   rm -f "$PIA_CONF"
@@ -100,6 +139,9 @@ cleanup() {
   iptables -F FORWARD 2>/dev/null || true
   iptables -t nat -F POSTROUTING 2>/dev/null || true
   iptables -t mangle -F FORWARD 2>/dev/null || true
+  iptables -t nat -D PREROUTING -i pia -j PIA_PF 2>/dev/null || true
+  iptables -t nat -X PIA_PF 2>/dev/null || true
+  iptables -X PIA_PF 2>/dev/null || true
   write_status stopped "The relay is stopped"
   exit 0
 }
@@ -128,10 +170,12 @@ pia_login() {
   printf '%s' "$token"
 }
 
-# Prints "<ip> <cn> <region name>" for the server to try on this attempt.
+# Prints "<ip> <cn> <port forwarding true|false> <region name>" for the server
+# to try on this attempt.
 pick_server() {
-  local region list candidates count index
+  local region list candidates count index pf
   region=$(jq -r '.region // "auto"' "$STORE")
+  pf=$(jq -r '.portForwarding // false' "$STORE")
   list=$(curl -fsS --max-time 20 "$SERVERLIST_URL" 2>/dev/null | head -1)
   [ -n "$list" ] || return 1
 
@@ -141,15 +185,16 @@ pick_server() {
     # A chosen region: its WireGuard servers, in the order PIA lists them.
     candidates=$(printf '%s' "$list" | jq -r --arg id "$region" '
       .regions[] | select(.id == $id) | . as $r |
-      $r.servers.wg[] | "\(.ip) \(.cn) \($r.name)"')
+      $r.servers.wg[] | "\(.ip) \(.cn) \($r.port_forward // false) \($r.name)"')
   else
     # Automatic: regions ranked by connect time to their meta server. Virtual
     # (geo) locations are skipped because their latency says nothing about
     # where the traffic really exits.
-    candidates=$(printf '%s' "$list" | jq -r '
+    candidates=$(printf '%s' "$list" | jq -r --argjson pf "$pf" '
       .regions[] | select((.geo // false) == false)
+      | select($pf == false or (.port_forward // false) == true)
       | select((.servers.wg // []) | length > 0)
-      | "\(.servers.meta[0].ip)|\(.servers.wg[0].ip)|\(.servers.wg[0].cn)|\(.name)"' |
+      | "\(.servers.meta[0].ip)|\(.servers.wg[0].ip)|\(.servers.wg[0].cn) \(.port_forward // false)|\(.name)"' |
       xargs -P 20 -I{} bash -c '
         row="$1"
         meta=${row%%|*}
@@ -198,6 +243,115 @@ EOF
   )
 }
 
+# --- Port forwarding ---------------------------------------------------------
+
+# pf_call <getSignature|bindPort> [curl -G data args...]: prints the JSON reply.
+# PIA's port-forwarding API listens on the server's port 19999 and answers
+# only through the tunnel, so that one destination is routed via `pia`.
+pf_call() {
+  local path=$1
+  shift
+  curl -sS --max-time 10 -G \
+    --connect-to "$server_cn::$server_ip:" \
+    --cacert "$CA" \
+    "$@" \
+    "https://$server_cn:19999/$path" 2>/dev/null
+}
+
+pf_bind() {
+  local payload signature response
+  payload=$(jq -r '.payload' "$PF_FILE")
+  signature=$(jq -r '.signature' "$PF_FILE")
+  response=$(pf_call bindPort \
+    --data-urlencode "payload=$payload" \
+    --data-urlencode "signature=$signature") || return 1
+  [ "$(printf '%s' "$response" | jq -r '.status // empty' 2>/dev/null)" = "OK" ]
+}
+
+pf_new_signature() {
+  local response decoded
+  response=$(pf_call getSignature --data-urlencode "token=$pia_token") || return 1
+  [ "$(printf '%s' "$response" | jq -r '.status // empty' 2>/dev/null)" = "OK" ] || return 1
+  decoded=$(printf '%s' "$response" | jq -r '.payload' | base64 -d 2>/dev/null) || return 1
+  (
+    umask 077
+    printf '%s' "$response" | jq -c \
+      --argjson port "$(printf '%s' "$decoded" | jq '.port')" \
+      --arg expiresAt "$(printf '%s' "$decoded" | jq -r '.expires_at')" \
+      '{payload, signature, port: $port, expiresAt: $expiresAt}' >"$PF_FILE.tmp"
+  ) && mv "$PF_FILE.tmp" "$PF_FILE"
+}
+
+# Seconds until the saved payload expires, or 0 when there is none.
+pf_remaining() {
+  local expires
+  expires=$(jq -r '.expiresAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601' \
+    "$PF_FILE" 2>/dev/null) || expires=""
+  case "$expires" in
+  '' | *[!0-9]*) echo 0 ;;
+  *) echo $((expires - $(date +%s))) ;;
+  esac
+}
+
+start_port_forward() {
+  clear_port_forward
+  if [ "$(jq -r '.portForwarding // false' "$STORE")" != "true" ]; then
+    pf_message=""
+    return 0
+  fi
+  if [ "$region_pf" = "false" ]; then
+    pf_message="$region_name does not offer port forwarding. Choose another region, or Automatic."
+    log "$pf_message"
+    return 0
+  fi
+
+  ip rule add to "$server_ip" ipproto tcp dport 19999 lookup "$TABLE" \
+    priority "$PF_RULE_PRIORITY"
+
+  local bound=1
+  if [ "$(pf_remaining)" -gt "$PF_REUSE_MARGIN" ] && pf_bind; then
+    bound=0
+  elif pf_new_signature && pf_bind; then
+    bound=0
+  fi
+  if [ "$bound" -ne 0 ]; then
+    pf_message="PIA did not grant a forwarded port on $region_name. Retrying."
+    pf_bind_at=$(($(date +%s) + PF_RETRY_SECONDS))
+    log "$pf_message"
+    return 0
+  fi
+
+  pf_port=$(jq -r '.port' "$PF_FILE")
+  pf_expires=$(jq -r '.expiresAt' "$PF_FILE")
+  pf_bind_at=$(($(date +%s) + PF_BIND_SECONDS))
+  pf_message="Forwarded port $pf_port"
+  for proto in tcp udp; do
+    iptables -t nat -A PIA_PF -p "$proto" --dport "$pf_port" \
+      -j DNAT --to-destination "$CLIENT_ADDRESS"
+    iptables -A PIA_PF -d "$CLIENT_ADDRESS" -p "$proto" --dport "$pf_port" -j ACCEPT
+  done
+  log "forwarding port $pf_port to StartOS"
+}
+
+# Re-binds the port every 15 minutes; PIA drops a port left unbound. A port
+# about to expire, or one PIA refused earlier, is requested again.
+keep_port_forward() {
+  [ "$pf_bind_at" -gt 0 ] || return 0
+  [ "$(date +%s)" -ge "$pf_bind_at" ] || return 0
+  if [ "$pf_port" -eq 0 ] || [ "$(pf_remaining)" -le "$PF_REUSE_MARGIN" ]; then
+    log "requesting a forwarded port"
+    start_port_forward
+    write_status connected "Connected to $region_name"
+    return 0
+  fi
+  if pf_bind; then
+    pf_bind_at=$(($(date +%s) + PF_BIND_SECONDS))
+  else
+    log "binding port $pf_port failed; retrying"
+    pf_bind_at=$(($(date +%s) + 60))
+  fi
+}
+
 # --- Connect and monitor -----------------------------------------------------
 
 connect_pia() {
@@ -206,6 +360,7 @@ connect_pia() {
   write_status connecting "Logging in to PIA"
   token=$(pia_login)
   rc=$?
+  pia_token=$token
   if [ "$rc" -eq 2 ]; then
     write_status error "No PIA login is saved. Run the Set PIA Login action."
     return 1
@@ -222,6 +377,9 @@ connect_pia() {
   server_ip=${entry%% *}
   entry=${entry#* }
   cn=${entry%% *}
+  server_cn=$cn
+  entry=${entry#* }
+  region_pf=${entry%% *}
   region_name=${entry#* }
 
   write_status connecting "Registering a key with $region_name"
@@ -245,6 +403,7 @@ connect_pia() {
     if [ -n "${last:-}" ] && [ "$last" -gt 0 ]; then
       connected_at=$(date +%s)
       renew_at=$((connected_at + RENEW_SECONDS))
+      start_port_forward
       write_status connected "Connected to $region_name"
       log "connected to $region_name ($server_ip)"
       return 0
@@ -276,6 +435,7 @@ monitor_pia() {
       log "no handshake for ${STALE_SECONDS}s"
       return 1
     fi
+    keep_port_forward
   done
   return 0
 }

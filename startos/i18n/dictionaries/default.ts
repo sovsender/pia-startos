@@ -46,6 +46,17 @@ const dict = {
   'Receives the connection from your StartOS gateway. Do not enable a public address for it.': 36,
   // init/watchSetup.ts
   'Enter your PIA username and password.': 37,
+  // actions/setPortForwarding.ts, showGatewayConfig.ts, viewStatus.ts, chooseRegion.ts, main.ts
+  'Port forwarding': 38,
+  'Ask PIA for a forwarded port and pass incoming connections on it to your server, so a service behind the gateway can accept peers. PIA offers this only in some regions, never in the United States; Automatic then picks only regions that offer it. After turning it on, run Show Gateway Config and update the gateway in StartOS with the new config.': 39,
+  'Set Port Forwarding': 40,
+  'Turn PIA port forwarding on or off. Changing it restarts the connection for a few seconds.': 41,
+  'Port forwarding is on, so this config marks the gateway as accepting inbound connections. If the gateway is already in StartOS, choose Update config from its menu under System → Gateways and paste this; otherwise import it there. Then choose the gateway on the Outbound Traffic tab of each service you want to send through PIA.': 42,
+  'Forwarded port': 43,
+  'Port forwarding is off': 44,
+  'Port valid until': 45,
+  'no port forwarding': 46,
+  'The PIA tunnel is up. Forwarded port: ${port}': 47,
 } as const
 
 /**

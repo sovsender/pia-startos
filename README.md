@@ -34,14 +34,14 @@ PIA Relay keeps a [Private Internet Access](https://www.privateinternetaccess.co
 
 One image, built from the repo `Dockerfile`: Alpine with `wireguard-go`, `wireguard-tools`, `iproute2`, `iptables`, `curl`, `jq` and `bash`. Upstream publishes no image. The manifest sets `virtualNetworking: true`, which gives the container the network privileges to create interfaces. Both interfaces use the host's kernel WireGuard module (confirmed on a StartOS box); `wireguard-go` is installed only as a fallback `wg-quick` uses if the module is missing.
 
-| Property      | Value                                                                                      |
-| ------------- | ------------------------------------------------------------------------------------------ |
-| Image         | Built from the repo `Dockerfile`                                                           |
-| Architectures | x86_64, aarch64                                                                            |
-| Entrypoint    | `/usr/local/bin/pia-supervisor`, run as the container's init process                       |
+| Property      | Value                                                                |
+| ------------- | -------------------------------------------------------------------- |
+| Image         | Built from the repo `Dockerfile`                                     |
+| Architectures | x86_64, aarch64                                                      |
+| Entrypoint    | `/usr/local/bin/pia-supervisor`, run as the container's init process |
 
-| Subcontainer | Purpose                                                                  |
-| ------------ | ------------------------------------------------------------------------ |
+| Subcontainer | Purpose                                                                           |
+| ------------ | --------------------------------------------------------------------------------- |
 | `pia`        | Runs the `configure-network` oneshot and the `pia` daemon; the one to `attach` to |
 
 The container holds two WireGuard interfaces:
@@ -51,19 +51,22 @@ The container holds two WireGuard interfaces:
 
 Traffic arriving on `wg0` is routed by its own table (`51888`), whose only default route is `dev pia`, and is masqueraded out `pia`. Traffic the container starts itself, such as the PIA login, uses the normal route. The `FORWARD` policy is `DROP` and only `wg0` to `pia` is accepted. An `ip rule` with `unreachable` follows the lookup, so with `pia` down nothing falls through to `eth0`. These rules are installed before `wg0` comes up. IPv6 is disabled in the container.
 
+With port forwarding on, two more chains carry inbound traffic: `nat PIA_PF` (jumped to from `PREROUTING -i pia`) DNATs TCP and UDP on the forwarded port to `10.45.0.2`, the StartOS end of `wg0`, keeping the port, and `filter PIA_PF` (jumped to from `FORWARD -i pia -o wg0`) accepts exactly that. Both stay empty until a port is bound and are flushed on every reconnect. The source address is not rewritten, so StartOS sees the real peer.
+
 ## Volume and Data Layout
 
 One volume holds the stored settings, the static keys, and the rendered server config.
 
-| Volume | Mount Point | Purpose                                          |
-| ------ | ----------- | ------------------------------------------------ |
-| `main` | `/data`     | Store, rendered `wg0` config, connection status  |
+| Volume | Mount Point | Purpose                                         |
+| ------ | ----------- | ----------------------------------------------- |
+| `main` | `/data`     | Store, rendered `wg0` config, connection status |
 
-| Path               | Written by       | Contents                                                                                           |
-| ------------------ | ---------------- | -------------------------------------------------------------------------------------------------- |
-| `/data/store.json` | StartOS actions  | PIA username and password, region, and the server and gateway WireGuard keypairs                   |
-| `/data/wg0.conf`   | `main.ts`, `0600` | The rendered server config: one `[Peer]`, the StartOS gateway                                      |
-| `/data/pia.status` | the supervisor   | JSON: state, message, region name, server IP, connection time, next renewal. No credentials or keys |
+| Path                | Written by             | Contents                                                                                                                                                               |
+| ------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/data/store.json`  | StartOS actions        | PIA username and password, region, and the server and gateway WireGuard keypairs                                                                                       |
+| `/data/wg0.conf`    | `main.ts`, `0600`      | The rendered server config: one `[Peer]`, the StartOS gateway                                                                                                          |
+| `/data/pia.status`  | the supervisor         | JSON: state, message, region name, server IP, connection time, next renewal, and `forwardedPort` (0 when none), `portExpiresAt`, `portMessage`. No credentials or keys |
+| `/data/pia-pf.json` | the supervisor, `0600` | The forwarded port's signed payload and signature from `getSignature`, its port and expiry. Present only once port forwarding has been used                            |
 
 The PIA login token and the per-connection PIA WireGuard key exist only in memory and in `/run/pia.conf` (`0600`) inside the container. A new key is registered on every connection.
 
@@ -71,9 +74,9 @@ The PIA login token and the per-connection PIA WireGuard key exist only in memor
 
 One file model, `store.json`, built with `z.looseObject`.
 
-| File               | Model                              | Fields                                                                                                          |
-| ------------------ | ---------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `/data/store.json` | `startos/fileModels/store.json.ts` | `piaUsername`, `piaPassword`, `region` (`auto` by default), `serverPrivateKey`/`serverPublicKey`, `clientPrivateKey`/`clientPublicKey` |
+| File               | Model                              | Fields                                                                                                                                                                        |
+| ------------------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/data/store.json` | `startos/fileModels/store.json.ts` | `piaUsername`, `piaPassword`, `region` (`auto` by default), `portForwarding` (`false` by default), `serverPrivateKey`/`serverPublicKey`, `clientPrivateKey`/`clientPublicKey` |
 
 `main.ts` reads it with `.const()`, so any change restarts the service. The supervisor reads it with `jq` at each connection attempt and never writes it.
 
@@ -85,15 +88,25 @@ None.
 
 One interface, which carries the connection from StartOS's own gateway and nothing a browser opens.
 
-| Interface      | Id      | Type | Container Port | Description                                          |
-| -------------- | ------- | ---- | -------------- | ---------------------------------------------------- |
-| Relay Endpoint | `relay` | p2p  | 51820/udp      | Receives the connection from the StartOS gateway     |
+| Interface      | Id      | Type | Container Port | Description                                      |
+| -------------- | ------- | ---- | -------------- | ------------------------------------------------ |
+| Relay Endpoint | `relay` | p2p  | 51820/udp      | Receives the connection from the StartOS gateway |
 
 The binding exists so StartOS forwards a port to the container. The gateway config's endpoint is the binding's bridge address, resolved with `sdk.host.getBridgeAddress` (`10.0.3.1:<assigned port>`); that address is the same for traffic the server itself sends, and survives restarts and updates while the binding is unchanged. No public address should be enabled on this interface.
 
 The gateway config has no IPv6 address and no `DNS` line. StartOS then drops outbound IPv6 for services using the gateway, and resolves their names through the gateway's fallback resolver (through the tunnel), not through the user's ISP.
 
 The package itself must keep using the system gateway, and the user must never select this gateway system-wide. Otherwise the relay's own login and handshake traffic would route into its own tunnel.
+
+### Port forwarding
+
+With `portForwarding` on, the supervisor asks PIA for a forwarded port after each connection, following PIA's `port_forwarding.sh`: `getSignature` with the login token on the server's port 19999, then `bindPort` with the payload and signature, repeated every 15 minutes (PIA drops an unbound port). The API answers only through the tunnel, so a single `ip rule` (priority 99, TCP to the server's port 19999) sends that one destination through table `51888`; the WireGuard handshake to the same address still uses the normal route.
+
+A payload is valid for two months and can be bound on any PIA server, so it is kept in `/data/pia-pf.json` and reused across reconnects, renewals and restarts until it has less than a day left. The port therefore stays the same for about two months and then changes. A failed `bindPort` with a saved payload falls back to a new signature (a new port). When PIA grants no port at all, the request is retried every five minutes.
+
+Automatic region selection skips regions whose server-list entry lacks `port_forward: true` (PIA offers none in the United States). A chosen region without it connects without a port, and `portMessage` says so.
+
+The gateway config gains the line `# inbound: yes`, which makes StartOS treat the gateway as inbound/outbound: its public address (the PIA exit IP, found by StartOS's own address check through the gateway) is listed on each service interface, where the user enables it. StartOS asks the gateway for the same external port as the interface's, and it cannot change the port PIA assigns, so the service's own port must equal the forwarded port (for qBittorrent, its Set Peer Port action). StartOS's automatic port mapping (PCP, NAT-PMP, UPnP) gets no answer from the relay and falls back to the static forward, which is what the relay provides.
 
 ## Installation and First-Run Flow
 
@@ -105,31 +118,34 @@ On start the supervisor installs the firewall and routing, brings up `wg0`, then
 
 ## Actions
 
-Four actions, all visible. What the OS cannot express:
+Five actions, all visible. What the OS cannot express:
 
-| Action                | When                                                   | Notes                                                                                                   |
-| --------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `set-login`           | First setup, or after the PIA password changes         | Rewrites `store.json` and restarts the service. Safe to repeat.                                         |
-| `choose-region`       | Any time                                               | Region list is fetched live from PIA when the form opens; if that fails only Automatic is offered. Restarts the service. |
-| `show-gateway-config` | Once, to import the gateway; again only to re-import   | Returns the same config every time. It contains the gateway's private key, so it is masked.             |
-| `view-status`         | Diagnosing                                             | Reads `/data/pia.status`. Only available while running.                                                 |
+| Action                | When                                                 | Notes                                                                                                                                          |
+| --------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `set-login`           | First setup, or after the PIA password changes       | Rewrites `store.json` and restarts the service. Safe to repeat.                                                                                |
+| `choose-region`       | Any time                                             | Region list is fetched live from PIA when the form opens; if that fails only Automatic is offered. Restarts the service.                       |
+| `set-port-forwarding` | To accept inbound connections through PIA            | Toggles `portForwarding` and restarts the service. Turning it on changes the gateway config, which must be re-imported with Update config.     |
+| `show-gateway-config` | Once, to import the gateway; again only to re-import | Returns the same config every time, plus `# inbound: yes` while port forwarding is on. It contains the gateway's private key, so it is masked. |
+| `view-status`         | Diagnosing                                           | Reads `/data/pia.status`. Only available while running.                                                                                        |
 
 ## Tasks
 
-| Task          | Severity   | Raised when                                |
-| ------------- | ---------- | ------------------------------------------ |
-| `set-login`   | `critical` | No PIA username or password is stored      |
+| Task        | Severity   | Raised when                           |
+| ----------- | ---------- | ------------------------------------- |
+| `set-login` | `critical` | No PIA username or password is stored |
 
 ## Health Checks
 
 One check, `pia`, shown as **PIA Tunnel**. It runs `/usr/local/bin/pia-health`, which succeeds only when `wg0` exists and `pia` has handshaken within the last 180 seconds.
 
-| Message                                  | Meaning                                                               |
-| ---------------------------------------- | --------------------------------------------------------------------- |
-| `The relay server interface (wg0) is down` | The server interface failed to come up                                |
-| `Not connected to PIA: …`                | The tunnel is down; the reason is the supervisor's last status message |
-| `Waiting for the first handshake with PIA` | `pia` exists but has not handshaken yet                              |
-| `No handshake with PIA for Ns`           | The tunnel is stale; the supervisor will rebuild it                   |
+| Message                                    | Meaning                                                                |
+| ------------------------------------------ | ---------------------------------------------------------------------- |
+| `The relay server interface (wg0) is down` | The server interface failed to come up                                 |
+| `Not connected to PIA: …`                  | The tunnel is down; the reason is the supervisor's last status message |
+| `Waiting for the first handshake with PIA` | `pia` exists but has not handshaken yet                                |
+| `No handshake with PIA for Ns`             | The tunnel is stale; the supervisor will rebuild it                    |
+
+When up, the message names the forwarded port if there is one ("The PIA tunnel is up. Forwarded port: N"). A missing port with port forwarding on is not a failure; View Status shows why.
 
 `Not connected to PIA` with a login message means the stored credentials were rejected or PIA could not be reached. Diagnose with `start-cli package attach pia -n pia -- cat /data/pia.status`.
 
@@ -140,7 +156,7 @@ The whole `main` volume is backed up. This includes the PIA password and the sta
 ## Limitations and Differences
 
 1. **The relay carries IPv4 only.** IPv6 is disabled in the container and the gateway config has no IPv6 address.
-2. **No port forwarding.** PIA's port forwarding is not implemented, so services cannot receive inbound connections through PIA.
+2. **One forwarded port, chosen by PIA.** It changes about every two months, and the service using it must be set to the same port by hand each time. Only TCP and UDP to that port are forwarded. Inbound through a package-provided gateway is not a documented StartOS pattern.
 3. **A brief gap at each renewal.** The tunnel is rebuilt rather than rotated in place, so there is a few seconds' outage every twelve hours.
 4. **The password is stored in the clear in the service's data and backups**, because PIA tokens last only 24 hours and renewal needs the password.
 5. **No DNS line.** Services resolve through StartOS's fallback resolver, carried through the tunnel, not PIA's own resolver.
@@ -160,6 +176,9 @@ volumes:
   main: /data
 file_models:
   - /data/store.json
+state_files:
+  - /data/pia.status
+  - /data/pia-pf.json # forwarded-port payload, reused until a day before expiry
 startos_managed_env_vars: []
 dependencies: none
 interfaces:
@@ -167,6 +186,7 @@ interfaces:
 actions:
   - set-login
   - choose-region
+  - set-port-forwarding
   - show-gateway-config
   - view-status
 tasks:

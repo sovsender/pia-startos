@@ -59,6 +59,20 @@ export const viewStatus = sdk.Action.withoutInput(
           single(i18n('Server'), status.server || i18n('Not available yet')),
           single(i18n('Connected since'), when(status.connectedAt)),
           single(i18n('Next renewal'), when(status.renewAt)),
+          single(
+            i18n('Forwarded port'),
+            status.forwardedPort
+              ? String(status.forwardedPort)
+              : status.portMessage || i18n('Port forwarding is off'),
+          ),
+          ...(status.forwardedPort && status.portExpiresAt
+            ? [
+                single(
+                  i18n('Port valid until'),
+                  status.portExpiresAt.replace('T', ' ').slice(0, 19) + ' UTC',
+                ),
+              ]
+            : []),
         ],
       },
     }

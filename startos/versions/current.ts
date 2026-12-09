@@ -1,18 +1,18 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.1.1:0',
+  version: '0.2.0:0',
   releaseNotes: {
     en_US:
-      'Documentation fix: the relay uses the kernel WireGuard module. Verified on a StartOS server.',
+      'New Set Port Forwarding action: the relay can ask PIA for a forwarded port and pass incoming connections on it to your server, so a service such as a torrent client can accept peers through PIA. View Status shows the port. Not available in United States regions.',
     es_ES:
-      'Corrección de documentación: el relé usa el módulo WireGuard del kernel. Verificado en un servidor StartOS.',
+      'Nueva acción Configurar reenvío de puertos: el relé puede pedir a PIA un puerto reenviado y pasar a tu servidor las conexiones entrantes en él, para que un servicio como un cliente de torrents acepte pares a través de PIA. Ver estado muestra el puerto. No disponible en regiones de Estados Unidos.',
     de_DE:
-      'Dokumentationskorrektur: Das Relay nutzt das WireGuard-Kernelmodul. Auf einem StartOS-Server geprüft.',
+      'Neue Aktion Portweiterleitung festlegen: Das Relay kann bei PIA einen weitergeleiteten Port anfordern und eingehende Verbindungen darauf an Ihren Server weitergeben, damit ein Dienst wie ein Torrent-Client Peers über PIA annehmen kann. Status anzeigen zeigt den Port. In Regionen der USA nicht verfügbar.',
     pl_PL:
-      'Poprawka dokumentacji: przekaźnik używa modułu WireGuard jądra. Sprawdzono na serwerze StartOS.',
+      'Nowa akcja Ustaw przekierowanie portu: przekaźnik może poprosić PIA o przekierowany port i przekazywać przychodzące na nim połączenia do serwera, aby usługa taka jak klient torrent mogła przyjmować peerów przez PIA. Zobacz stan pokazuje port. Niedostępne w regionach Stanów Zjednoczonych.',
     fr_FR:
-      'Correction de la documentation : le relais utilise le module WireGuard du noyau. Vérifié sur un serveur StartOS.',
+      'Nouvelle action Définir la redirection de port : le relais peut demander à PIA un port redirigé et transmettre à votre serveur les connexions entrantes sur ce port, afin qu’un service comme un client torrent accepte des pairs via PIA. Voir l’état indique le port. Indisponible dans les régions des États-Unis.',
   },
   migrations: {
     up: async ({ effects }) => {},
