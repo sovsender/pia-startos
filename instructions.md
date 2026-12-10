@@ -41,7 +41,7 @@ Some services, such as a torrent client, work better when other people can conne
 
 PIA keeps the same port for about two months, then gives a new one. When **View Status** shows a different port, repeat step 4.
 
-The relay keeps one connection to PIA for as long as it works, so services using the gateway keep the same public address. If PIA stops answering for three minutes, the relay reconnects, to the same PIA server first; the public address can change then. During a reconnect, services using the gateway have no connection rather than falling back to your normal one.
+The relay keeps one connection to PIA for as long as it works, so services using the gateway keep the same public address. If PIA stops answering for three minutes, the relay reconnects, to the same PIA server first; the public address can change then. StartOS treats a changed public address as a new one and keeps it switched off, so the service stops accepting connections (a tracker reports "rejected") until you repeat step 5 and switch on the new address. Services that register the address elsewhere, such as a private tracker's seedbox IP, need updating too. During a reconnect, services using the gateway have no connection rather than falling back to your normal one.
 
 If the relay or the PIA tunnel is down, services using its gateway lose their connection until it is back. Nothing is rerouted through your home connection.
 
