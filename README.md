@@ -9,7 +9,7 @@
 > mentioned here, the upstream documentation is accurate and fully applicable —
 > see the Documentation section of `instructions.md` for links.
 
-PIA Relay keeps a [Private Internet Access](https://www.privateinternetaccess.com/) WireGuard connection alive and renews it automatically. It is a relay, not a client for one device: the user imports a static WireGuard config from it once as a StartOS gateway, and any service can then be pointed at that gateway. It is based on PIA's [manual-connections](https://github.com/pia-foss/manual-connections) scripts, rewritten as a daemon. This is a community package and is not made or endorsed by PIA.
+PIA Relay keeps a [Private Internet Access](https://www.privateinternetaccess.com/) WireGuard connection alive and reconnects it automatically. It is a relay, not a client for one device: the user imports a static WireGuard config from it once as a StartOS gateway, and any service can then be pointed at that gateway. It is based on PIA's [manual-connections](https://github.com/pia-foss/manual-connections) scripts, rewritten as a daemon. This is a community package and is not made or endorsed by PIA.
 
 ---
 
@@ -61,12 +61,13 @@ One volume holds the stored settings, the static keys, and the rendered server c
 | ------ | ----------- | ----------------------------------------------- |
 | `main` | `/data`     | Store, rendered `wg0` config, connection status |
 
-| Path                | Written by             | Contents                                                                                                                                                               |
-| ------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/data/store.json`  | StartOS actions        | PIA username and password, region, and the server and gateway WireGuard keypairs                                                                                       |
-| `/data/wg0.conf`    | `main.ts`, `0600`      | The rendered server config: one `[Peer]`, the StartOS gateway                                                                                                          |
-| `/data/pia.status`  | the supervisor         | JSON: state, message, region name, server IP, connection time, next renewal, and `forwardedPort` (0 when none), `portExpiresAt`, `portMessage`. No credentials or keys |
-| `/data/pia-pf.json` | the supervisor, `0600` | The forwarded port's signed payload and signature from `getSignature`, its port and expiry. Present only once port forwarding has been used                            |
+| Path                | Written by             | Contents                                                                                                                                                 |
+| ------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/data/store.json`  | StartOS actions        | PIA username and password, region, and the server and gateway WireGuard keypairs                                                                         |
+| `/data/wg0.conf`    | `main.ts`, `0600`      | The rendered server config: one `[Peer]`, the StartOS gateway                                                                                            |
+| `/data/pia.status`  | the supervisor         | JSON: state, message, region name, server IP, connection time, and `forwardedPort` (0 when none), `portExpiresAt`, `portMessage`. No credentials or keys |
+| `/data/pia-server`  | the supervisor         | The `cn` of the server of the last working tunnel, tried first on the next connection                                                                    |
+| `/data/pia-pf.json` | the supervisor, `0600` | The forwarded port's signed payload and signature from `getSignature`, its port and expiry. Present only once port forwarding has been used              |
 
 The PIA login token and the per-connection PIA WireGuard key exist only in memory and in `/run/pia.conf` (`0600`) inside the container. A new key is registered on every connection.
 
@@ -102,7 +103,7 @@ The package itself must keep using the system gateway, and the user must never s
 
 With `portForwarding` on, the supervisor asks PIA for a forwarded port after each connection, following PIA's `port_forwarding.sh`: `getSignature` with the login token on the server's port 19999, then `bindPort` with the payload and signature, repeated every 15 minutes (PIA drops an unbound port). The API answers only through the tunnel, so a single `ip rule` (priority 99, TCP to the server's port 19999) sends that one destination through table `51888`; the WireGuard handshake to the same address still uses the normal route.
 
-A payload is valid for two months and can be bound on any PIA server, so it is kept in `/data/pia-pf.json` and reused across reconnects, renewals and restarts until it has less than a day left. The port therefore stays the same for about two months and then changes. A failed `bindPort` with a saved payload falls back to a new signature (a new port). When PIA grants no port at all, the request is retried every five minutes.
+A payload is valid for two months and can be bound on any PIA server, so it is kept in `/data/pia-pf.json` and reused across reconnects and restarts until it has less than a day left. The port therefore stays the same for about two months and then changes. A failed `bindPort` with a saved payload falls back to a new signature (a new port). When PIA grants no port at all, the request is retried every five minutes.
 
 Automatic region selection skips regions whose server-list entry lacks `port_forward: true` (PIA offers none in the United States). A chosen region without it connects without a port, and `portMessage` says so.
 
@@ -116,7 +117,7 @@ On first install `seedKeys` generates two WireGuard keypairs (the server's and t
 
 After that: start, wait for the **PIA Tunnel** check, run **Show Gateway Config**, import it under System → Gateways, and select it on each service's Outbound Traffic tab.
 
-On start the supervisor installs the firewall and routing, brings up `wg0`, then loops: log in (token valid 24 hours), choose a server, register a fresh key with `addKey`, bring up `pia`, wait up to 30 seconds for a handshake. It renews every 12 hours (a few seconds without a tunnel, during which the kill switch drops traffic) and rebuilds the tunnel when no handshake arrives for 180 seconds, trying the next server each time.
+On start the supervisor installs the firewall and routing, brings up `wg0`, then loops: log in (token valid 24 hours), choose a server, register a fresh key with `addKey`, bring up `pia`, wait up to 30 seconds for a handshake. It then keeps that tunnel for as long as it handshakes, with no scheduled renewal: the login token is needed only to register a key or request a port, and PIA's own `port_forwarding.sh` keeps binding a port through one tunnel for the port's two months. Every rebuild can change the exit address, which breaks services that register it (a private tracker's seedbox IP). When no handshake arrives for 180 seconds the tunnel is rebuilt (a few seconds without a tunnel, during which the kill switch drops traffic), first on the server in `/data/pia-server`, then on the next ones in the list; a tunnel that failed within ten minutes counts against its server. A new port signature after the token's 24 hours logs in again first. Reconnecting to the same server does not guarantee the same exit address: PIA's exit IP can differ from the server's IP.
 
 ## Actions
 
@@ -159,8 +160,8 @@ The whole `main` volume is backed up. This includes the PIA password and the sta
 
 1. **The relay carries IPv4 only.** IPv6 is disabled in the container and the gateway config has no IPv6 address.
 2. **One forwarded port, chosen by PIA.** It changes about every two months, and the service using it must be set to the same port by hand each time. Only TCP and UDP to that port are forwarded. Inbound through a package-provided gateway is not a documented StartOS pattern.
-3. **A brief gap at each renewal.** The tunnel is rebuilt rather than rotated in place, so there is a few seconds' outage every twelve hours.
-4. **The password is stored in the clear in the service's data and backups**, because PIA tokens last only 24 hours and renewal needs the password.
+3. **The exit address can change on a reconnect.** A reconnect happens only when the tunnel fails, but then the address may change, even on the same server.
+4. **The password is stored in the clear in the service's data and backups**, because PIA tokens last only 24 hours and a reconnect or a new port needs the password.
 5. **No DNS line.** Services resolve through StartOS's fallback resolver, carried through the tunnel, not PIA's own resolver.
 6. **Not a general WireGuard server.** One fixed peer, tunnel `10.45.0.0/24`, MTU 1420. The address is not configurable.
 7. **Untested by Start9.** Using a package's own WireGuard server as a StartOS gateway is not a documented pattern.

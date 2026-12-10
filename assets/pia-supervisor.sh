@@ -4,9 +4,11 @@
 #   wg0  a static server. StartOS imports its client config once as an
 #        outbound-only gateway. Its keys never change.
 #   pia  a client to Private Internet Access. This script logs in, registers a
-#        fresh key, brings the tunnel up, and renews it before PIA's 24 hour
-#        token expires. It reconnects (to the next server) when the tunnel stops
-#        handshaking.
+#        fresh key and brings the tunnel up, then keeps that tunnel for as long
+#        as it handshakes: PIA's token is needed only to register a key or ask
+#        for a port, not to keep a tunnel, and every rebuild can change the
+#        exit address. When the tunnel stops handshaking it reconnects, to the
+#        same server first ($SERVER_FILE), then to the next.
 #
 # With port forwarding on, it also asks PIA for a forwarded port, keeps it
 # bound every 15 minutes, and forwards that port from `pia` to the StartOS end
@@ -22,6 +24,7 @@ STORE=/data/store.json
 STATUS=/data/pia.status
 SERVER_CONF=/data/wg0.conf
 PIA_CONF=/run/pia.conf
+SERVER_FILE=/data/pia-server
 CA=/usr/local/share/pia/ca.rsa.4096.crt
 SERVERLIST_URL='https://serverlist.piaservers.net/vpninfo/servers/v6'
 TOKEN_URL='https://www.privateinternetaccess.com/api/client/v2/token'
@@ -32,13 +35,13 @@ PF_RULE_PRIORITY=99
 PF_BIND_SECONDS=900
 PF_REUSE_MARGIN=86400 # get a new port when the old one expires within a day
 PF_RETRY_SECONDS=300
-RENEW_SECONDS=${PIA_RENEW_SECONDS:-43200} # 12 hours, half of PIA's token life
+TOKEN_SECONDS=82800 # PIA tokens last 24 hours; log in again after 23
 STALE_SECONDS=180
 GRACE_SECONDS=60
 POLL_SECONDS=10
 
 connected_at=0
-renew_at=0
+token_at=0
 region_name=""
 server_ip=""
 server_cn=""
@@ -62,11 +65,10 @@ write_status() {
     --arg regionName "$region_name" \
     --arg server "$server_ip" \
     --argjson connectedAt "$connected_at" \
-    --argjson renewAt "$renew_at" \
     --argjson forwardedPort "$pf_port" \
     --arg portExpiresAt "$pf_expires" \
     --arg portMessage "$pf_message" \
-    '{state: $state, message: $message, regionName: $regionName, server: $server, connectedAt: $connectedAt, renewAt: $renewAt, forwardedPort: $forwardedPort, portExpiresAt: $portExpiresAt, portMessage: $portMessage}' \
+    '{state: $state, message: $message, regionName: $regionName, server: $server, connectedAt: $connectedAt, forwardedPort: $forwardedPort, portExpiresAt: $portExpiresAt, portMessage: $portMessage}' \
     >"$tmp" 2>/dev/null && mv "$tmp" "$STATUS"
 }
 
@@ -206,6 +208,17 @@ pick_server() {
       awk -F'|' '{print $2" "$3" "$4}')
   fi
 
+  # The server of the last good tunnel goes first, so a reconnect keeps the
+  # same exit when it can. Only a server the current region choice would pick
+  # anyway is preferred.
+  local last
+  last=$(cat "$SERVER_FILE" 2>/dev/null)
+  if [ -n "$last" ] &&
+    printf '%s\n' "$candidates" | awk -v cn="$last" '$2 == cn {found = 1} END {exit !found}'; then
+    candidates=$(printf '%s\n' "$candidates" | awk -v cn="$last" '$2 == cn' | head -1
+      printf '%s\n' "$candidates" | awk -v cn="$last" '$2 != cn')
+  fi
+
   count=$(printf '%s\n' "$candidates" | grep -c .)
   [ "$count" -gt 0 ] || return 1
   index=$((attempt % count))
@@ -269,7 +282,13 @@ pf_bind() {
 }
 
 pf_new_signature() {
-  local response decoded
+  local response decoded token
+  # The tunnel can outlive the token it was opened with.
+  if [ "$(($(date +%s) - token_at))" -ge "$TOKEN_SECONDS" ]; then
+    token=$(pia_login) || return 1
+    pia_token=$token
+    token_at=$(date +%s)
+  fi
   response=$(pf_call getSignature --data-urlencode "token=$pia_token") || return 1
   [ "$(printf '%s' "$response" | jq -r '.status // empty' 2>/dev/null)" = "OK" ] || return 1
   decoded=$(printf '%s' "$response" | jq -r '.payload' | base64 -d 2>/dev/null) || return 1
@@ -361,6 +380,7 @@ connect_pia() {
   token=$(pia_login)
   rc=$?
   pia_token=$token
+  token_at=$(date +%s)
   if [ "$rc" -eq 2 ]; then
     write_status error "No PIA login is saved. Run the Set PIA Login action."
     return 1
@@ -402,7 +422,7 @@ connect_pia() {
     last=$(wg show pia latest-handshakes | awk '{print $2}' | head -1)
     if [ -n "${last:-}" ] && [ "$last" -gt 0 ]; then
       connected_at=$(date +%s)
-      renew_at=$((connected_at + RENEW_SECONDS))
+      printf '%s' "$server_cn" >"$SERVER_FILE"
       start_port_forward
       write_status connected "Connected to $region_name"
       log "connected to $region_name ($server_ip)"
@@ -421,10 +441,6 @@ monitor_pia() {
     sleep_interruptible "$POLL_SECONDS"
     local now last
     now=$(date +%s)
-    if [ "$now" -ge "$renew_at" ]; then
-      log "renewing PIA registration"
-      return 0
-    fi
     if ! wg show pia >/dev/null 2>&1; then
       log "pia interface disappeared"
       return 1
@@ -454,14 +470,14 @@ fi
 
 while [ "$stopping" -eq 0 ]; do
   if connect_pia; then
+    # monitor_pia returns only when the tunnel failed or the service is
+    # stopping. The next attempt starts with the same server ($SERVER_FILE);
+    # if that fails too, later attempts move on through the list.
+    # A tunnel that failed within ten minutes counts against its server, so
+    # one that keeps dropping is not retried forever.
     attempt=0
-    # A renewal returns 0 and does not count as a failure; a stale tunnel
-    # returns 1 and moves on to the next server.
-    if monitor_pia; then
-      :
-    else
-      attempt=$((attempt + 1))
-    fi
+    monitor_pia || true
+    [ "$(($(date +%s) - connected_at))" -lt 600 ] && attempt=1
     teardown_pia
   else
     teardown_pia

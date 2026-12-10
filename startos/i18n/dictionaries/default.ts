@@ -33,14 +33,13 @@ const dict = {
   // actions/viewStatus.ts
   'Not available yet': 25,
   'View Status': 26,
-  'Show whether the relay is connected to PIA and when it will next renew.': 27,
+  'Show whether the relay is connected to PIA, which server it uses and since when.': 27,
   Information: 28,
   'The relay has not reported a status yet. Start the service and try again.': 29,
   'PIA Status': 30,
   Status: 31,
   Server: 32,
   'Connected since': 33,
-  'Next renewal': 34,
   // interfaces.ts
   'Relay Endpoint': 35,
   'Receives the connection from your StartOS gateway. Do not enable a public address for it.': 36,

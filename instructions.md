@@ -7,7 +7,7 @@
 
 ## What you get on StartOS
 
-PIA Relay keeps a connection to Private Internet Access open and renews it for you, so you never paste a new PIA config. It does not change anything by itself: you import one gateway into StartOS, then choose that gateway for each service you want to send through PIA. Services you leave alone keep using your normal connection.
+PIA Relay keeps a connection to Private Internet Access open and reconnects it for you, so you never paste a new PIA config. It does not change anything by itself: you import one gateway into StartOS, then choose that gateway for each service you want to send through PIA. Services you leave alone keep using your normal connection.
 
 ## Getting set up
 
@@ -21,7 +21,7 @@ PIA Relay keeps a connection to Private Internet Access open and renews it for y
 
 ## Using PIA Relay
 
-- **View Status** shows the connected region, the server, when the tunnel came up and when it will next renew.
+- **View Status** shows the connected region, the server and when the tunnel came up.
 - **Choose Region** switches location. The connection restarts for a few seconds.
 - **Set PIA Login** replaces the saved username and password.
 
@@ -41,7 +41,7 @@ Some services, such as a torrent client, work better when other people can conne
 
 PIA keeps the same port for about two months, then gives a new one. When **View Status** shows a different port, repeat step 4.
 
-Roughly every twelve hours the relay renews its connection with PIA. During those few seconds, services using the gateway have no connection rather than falling back to your normal one.
+The relay keeps one connection to PIA for as long as it works, so services using the gateway keep the same public address. If PIA stops answering for three minutes, the relay reconnects, to the same PIA server first; the public address can change then. During a reconnect, services using the gateway have no connection rather than falling back to your normal one.
 
 If the relay or the PIA tunnel is down, services using its gateway lose their connection until it is back. Nothing is rerouted through your home connection.
 
