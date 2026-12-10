@@ -21,7 +21,7 @@ PIA Relay keeps a connection to Private Internet Access open and reconnects it f
 
 ## Using PIA Relay
 
-- **View Status** shows the connected region, the server and when the tunnel came up.
+- **View Status** shows the connected region, the **Exit address** (the public address services using the gateway appear from, the one StartOS and trackers see), the PIA server the relay connects to, which is a different address, and when the tunnel came up.
 - **Choose Region** switches location. The connection restarts for a few seconds.
 - **Set PIA Login** replaces the saved username and password.
 
@@ -41,7 +41,7 @@ Some services, such as a torrent client, work better when other people can conne
 
 PIA keeps the same port for about two months, then gives a new one. When **View Status** shows a different port, repeat step 4.
 
-The relay keeps one connection to PIA for as long as it works, so services using the gateway keep the same public address. When it reconnects, after an update, a restart or PIA not answering for three minutes, it reuses its PIA key, which keeps the same address. The address can still change: when PIA no longer accepts the old key, for example after the relay was stopped for a long time, or when you change the region, the PIA account or port forwarding. StartOS treats a changed public address as a new one and keeps it switched off, so the service stops accepting connections (a tracker reports "rejected") until you repeat step 5 and switch on the new address. Services that register the address elsewhere, such as a private tracker's seedbox IP, need updating too. During a reconnect, services using the gateway have no connection rather than falling back to your normal one.
+The relay keeps one connection to PIA for as long as it works, so services using the gateway keep the same public address. When it reconnects, after an update, a restart or PIA not answering for three minutes, it reuses its PIA key, which keeps the same address. The address can still change: when PIA no longer accepts the old key, for example after the relay was stopped for a long time, or when you change the region, the PIA account or port forwarding. StartOS treats a changed public address as a new one and keeps it switched off, so the service stops accepting connections (a tracker reports "rejected") until you repeat step 5 and switch on the new address, the one **View Status** shows as the **Exit address**. Services that register the address elsewhere, such as a private tracker's seedbox IP, need updating too. During a reconnect, services using the gateway have no connection rather than falling back to your normal one.
 
 If the relay or the PIA tunnel is down, services using its gateway lose their connection until it is back. Nothing is rerouted through your home connection.
 

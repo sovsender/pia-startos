@@ -14,7 +14,7 @@ export const viewStatus = sdk.Action.withoutInput(
   async () => ({
     name: i18n('View Status'),
     description: i18n(
-      'Show whether the relay is connected to PIA, which server it uses and since when.',
+      'Show whether the relay is connected to PIA, the public address services appear from, which server it uses and since when.',
     ),
     warning: null,
     allowedStatuses: 'only-running',
@@ -34,13 +34,18 @@ export const viewStatus = sdk.Action.withoutInput(
         ),
       )
     }
-    const single = (name: string, value: string) => ({
+    const single = (
+      name: string,
+      value: string,
+      description: string | null = null,
+      copyable = false,
+    ) => ({
       type: 'single' as const,
       name,
-      description: null,
+      description,
       value,
       masked: false,
-      copyable: false,
+      copyable,
       qr: false,
       launchable: false,
     })
@@ -56,7 +61,21 @@ export const viewStatus = sdk.Action.withoutInput(
             i18n('Region'),
             status.regionName || i18n('Not available yet'),
           ),
-          single(i18n('Server'), status.server || i18n('Not available yet')),
+          single(
+            i18n('Exit address'),
+            status.exitIp || i18n('Not available yet'),
+            i18n(
+              'The address services using the relay gateway appear to come from.',
+            ),
+            !!status.exitIp,
+          ),
+          single(
+            i18n('Server'),
+            status.server || i18n('Not available yet'),
+            i18n(
+              'The PIA server the relay connects to. Services do not appear to come from this address.',
+            ),
+          ),
           single(i18n('Connected since'), when(status.connectedAt)),
           single(
             i18n('Forwarded port'),
