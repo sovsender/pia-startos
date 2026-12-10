@@ -29,7 +29,8 @@ PIA_CONF=/run/pia.conf
 SERVER_FILE=/data/pia-server
 TUNNEL_FILE=/data/pia-tunnel.json
 CA=/usr/local/share/pia/ca.rsa.4096.crt
-SERVERLIST_URL='https://serverlist.piaservers.net/vpninfo/servers/v6'
+SERVERLIST_HOST=serverlist.piaservers.net
+SERVERLIST_URL="https://$SERVERLIST_HOST/vpninfo/servers/v6"
 TOKEN_URL='https://www.privateinternetaccess.com/api/client/v2/token'
 PF_FILE=/data/pia-pf.json
 CLIENT_ADDRESS=10.45.0.2
@@ -400,26 +401,40 @@ pia_up() {
   return 1
 }
 
+# Fetches a URL through the tunnel and prints the body. A block behind the
+# tunnel route keeps the request off eth0.
+through_tunnel() {
+  local addr out rc
+  addr=$(getent ahostsv4 "$1" | awk 'NR == 1 {print $1}')
+  [ -n "$addr" ] || return 1
+  clear_check_rules
+  ip rule add to "$addr" lookup "$TABLE" priority "$CHECK_RULE_PRIORITY"
+  ip rule add to "$addr" unreachable priority "$((CHECK_RULE_PRIORITY + 1))"
+  out=$(curl -fsS --max-time 10 --resolve "$1:443:$addr" "$2" 2>/dev/null)
+  rc=$?
+  clear_check_rules
+  printf '%s' "$out"
+  return "$rc"
+}
+
 # Asks an echo-IP service, through the tunnel, which address it sees; sets
-# $exit_ip. A block behind the tunnel route keeps the request off eth0. Also
-# proves PIA routes for the key, which a handshake alone does not.
+# $exit_ip.
 measure_exit() {
-  local host addr ip
+  local host ip
   for host in $ECHOIP_HOSTS; do
-    addr=$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}')
-    [ -n "$addr" ] || continue
-    clear_check_rules
-    ip rule add to "$addr" lookup "$TABLE" priority "$CHECK_RULE_PRIORITY"
-    ip rule add to "$addr" unreachable priority "$((CHECK_RULE_PRIORITY + 1))"
-    ip=$(curl -fsS --max-time 10 --resolve "$host:443:$addr" \
-      "https://$host/ip" 2>/dev/null | tr -d '[:space:]')
-    clear_check_rules
+    ip=$(through_tunnel "$host" "https://$host/ip" | tr -d '[:space:]')
     if printf '%s' "$ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
       exit_ip=$ip
       return 0
     fi
   done
   return 1
+}
+
+# A handshake shows PIA still knows the key, not that it still routes for it.
+# PIA's own server list stands in when the echo-IP services are down.
+tunnel_carries() {
+  measure_exit || through_tunnel "$SERVERLIST_HOST" "$SERVERLIST_URL" >/dev/null
 }
 
 clear_check_rules() {
@@ -466,7 +481,7 @@ reuse_tunnel() {
   token_at=0
 
   write_status connecting "Reconnecting to $region_name with the saved key"
-  if pia_up "$REUSE_HANDSHAKE_SECONDS" && measure_exit; then
+  if pia_up "$REUSE_HANDSHAKE_SECONDS" && tunnel_carries; then
     log "reusing the saved key on $region_name"
     return 0
   fi
