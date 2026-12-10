@@ -33,7 +33,7 @@ const dict = {
   // actions/viewStatus.ts
   'Not available yet': 25,
   'View Status': 26,
-  'Show whether the relay is connected to PIA, which server it uses and since when.': 27,
+  'Show whether the relay is connected to PIA, the public address services appear from, which server it uses and since when.': 27,
   Information: 28,
   'The relay has not reported a status yet. Start the service and try again.': 29,
   'PIA Status': 30,
@@ -56,6 +56,9 @@ const dict = {
   'Port valid until': 45,
   'no port forwarding': 46,
   'The PIA tunnel is up. Forwarded port: ${port}': 47,
+  'Exit address': 48,
+  'The address services using the relay gateway appear to come from.': 49,
+  'The PIA server the relay connects to. Services do not appear to come from this address.': 50,
 } as const
 
 /**

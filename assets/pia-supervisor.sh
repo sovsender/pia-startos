@@ -29,14 +29,16 @@ PIA_CONF=/run/pia.conf
 SERVER_FILE=/data/pia-server
 TUNNEL_FILE=/data/pia-tunnel.json
 CA=/usr/local/share/pia/ca.rsa.4096.crt
-SERVERLIST_URL='https://serverlist.piaservers.net/vpninfo/servers/v6'
+SERVERLIST_HOST=serverlist.piaservers.net
+SERVERLIST_URL="https://$SERVERLIST_HOST/vpninfo/servers/v6"
 TOKEN_URL='https://www.privateinternetaccess.com/api/client/v2/token'
 PF_FILE=/data/pia-pf.json
 CLIENT_ADDRESS=10.45.0.2
 TABLE=51888
 PF_RULE_PRIORITY=99
-CHECK_RULE_PRIORITY=98
-CHECK_HOST=serverlist.piaservers.net
+CHECK_RULE_PRIORITY=97 # and the next one, a block behind it
+ECHOIP_HOSTS="ipconfig.io ifconfig.co" # the services StartOS asks
+EXIT_RETRY_SECONDS=300
 PF_BIND_SECONDS=900
 PF_REUSE_MARGIN=86400 # get a new port when the old one expires within a day
 PF_RETRY_SECONDS=300
@@ -57,6 +59,8 @@ pf_port=0
 pf_expires=""
 pf_message=""
 pf_bind_at=0
+exit_ip=""
+exit_retry_at=0
 attempt=0
 stopping=0
 
@@ -74,7 +78,8 @@ write_status() {
     --argjson forwardedPort "$pf_port" \
     --arg portExpiresAt "$pf_expires" \
     --arg portMessage "$pf_message" \
-    '{state: $state, message: $message, regionName: $regionName, server: $server, connectedAt: $connectedAt, forwardedPort: $forwardedPort, portExpiresAt: $portExpiresAt, portMessage: $portMessage}' \
+    --arg exitIp "$exit_ip" \
+    '{state: $state, message: $message, regionName: $regionName, server: $server, exitIp: $exitIp, connectedAt: $connectedAt, forwardedPort: $forwardedPort, portExpiresAt: $portExpiresAt, portMessage: $portMessage}' \
     >"$tmp" 2>/dev/null && mv "$tmp" "$STATUS"
 }
 
@@ -133,6 +138,7 @@ clear_port_forward() {
 
 teardown_pia() {
   clear_port_forward
+  exit_ip=""
   ip route flush table "$TABLE" 2>/dev/null || true
   wg-quick down "$PIA_CONF" >/dev/null 2>&1 || true
   rm -f "$PIA_CONF"
@@ -395,19 +401,45 @@ pia_up() {
   return 1
 }
 
-# A handshake shows PIA still knows the key, not that it still routes for it:
-# fetch PIA's server list through the tunnel.
-tunnel_carries() {
-  local addr rc
-  addr=$(getent ahostsv4 "$CHECK_HOST" | awk 'NR == 1 {print $1}')
+# Fetches a URL through the tunnel and prints the body. A block behind the
+# tunnel route keeps the request off eth0.
+through_tunnel() {
+  local addr out rc
+  addr=$(getent ahostsv4 "$1" | awk 'NR == 1 {print $1}')
   [ -n "$addr" ] || return 1
-  ip rule del priority "$CHECK_RULE_PRIORITY" 2>/dev/null || true
+  clear_check_rules
   ip rule add to "$addr" lookup "$TABLE" priority "$CHECK_RULE_PRIORITY"
-  curl -fsS --max-time 10 -o /dev/null --resolve "$CHECK_HOST:443:$addr" \
-    "$SERVERLIST_URL" 2>/dev/null
+  ip rule add to "$addr" unreachable priority "$((CHECK_RULE_PRIORITY + 1))"
+  out=$(curl -fsS --max-time 10 --resolve "$1:443:$addr" "$2" 2>/dev/null)
   rc=$?
-  ip rule del priority "$CHECK_RULE_PRIORITY" 2>/dev/null || true
+  clear_check_rules
+  printf '%s' "$out"
   return "$rc"
+}
+
+# Asks an echo-IP service, through the tunnel, which address it sees; sets
+# $exit_ip.
+measure_exit() {
+  local host ip
+  for host in $ECHOIP_HOSTS; do
+    ip=$(through_tunnel "$host" "https://$host/ip" | tr -d '[:space:]')
+    if printf '%s' "$ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+      exit_ip=$ip
+      return 0
+    fi
+  done
+  return 1
+}
+
+# A handshake shows PIA still knows the key, not that it still routes for it.
+# PIA's own server list stands in when the echo-IP services are down.
+tunnel_carries() {
+  measure_exit || through_tunnel "$SERVERLIST_HOST" "$SERVERLIST_URL" >/dev/null
+}
+
+clear_check_rules() {
+  ip rule del priority "$CHECK_RULE_PRIORITY" 2>/dev/null || true
+  ip rule del priority "$((CHECK_RULE_PRIORITY + 1))" 2>/dev/null || true
 }
 
 # The settings a saved tunnel was made for. A different account, region or
@@ -461,11 +493,14 @@ reuse_tunnel() {
 
 tunnel_up() {
   connected_at=$(date +%s)
+  if [ -z "$exit_ip" ] && ! measure_exit; then
+    exit_retry_at=$((connected_at + EXIT_RETRY_SECONDS))
+  fi
   printf '%s' "$server_cn" >"$SERVER_FILE"
   save_tunnel
   start_port_forward
   write_status connected "Connected to $region_name"
-  log "connected to $region_name ($server_ip)"
+  log "connected to $region_name ($server_ip), exit ${exit_ip:-unknown}"
 }
 
 connect_pia() {
@@ -537,6 +572,13 @@ monitor_pia() {
       { [ -z "${last:-}" ] || [ "$((now - last))" -gt "$STALE_SECONDS" ]; }; then
       log "no handshake for ${STALE_SECONDS}s"
       return 1
+    fi
+    if [ -z "$exit_ip" ] && [ "$now" -ge "$exit_retry_at" ]; then
+      if measure_exit; then
+        write_status connected "Connected to $region_name"
+      else
+        exit_retry_at=$((now + EXIT_RETRY_SECONDS))
+      fi
     fi
     keep_port_forward
   done

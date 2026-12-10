@@ -56,6 +56,7 @@ export type PiaStatus = {
   message: string
   regionName: string
   server: string
+  exitIp?: string
   connectedAt: number
   forwardedPort?: number
   portExpiresAt?: string
