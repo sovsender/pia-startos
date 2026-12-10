@@ -39,7 +39,7 @@ export const showGatewayConfig = sdk.Action.withoutInput(
       title: i18n('Gateway Config'),
       message: current.portForwarding
         ? i18n(
-            'Port forwarding is on, so this config marks the gateway as accepting inbound connections. If the gateway is already in StartOS, choose Update config from its menu under System → Gateways and paste this; otherwise import it there. Then choose the gateway on the Outbound Traffic tab of each service you want to send through PIA.',
+            'Port forwarding is on, so this config marks the gateway as accepting inbound connections. StartOS reads that only when a gateway is added, so Update config is not enough: if this gateway is already in StartOS, remove it under System → Gateways (More → Remove) and add it again with this config; otherwise add it there. Then choose the gateway on the Outbound Traffic tab of each service you want to send through PIA.',
           )
         : i18n(
             'Import this under System → Gateways, then choose that gateway on the Outbound Traffic tab of each service you want to send through PIA.',

@@ -9,7 +9,7 @@ const inputSpec = InputSpec.of({
   enabled: Value.toggle({
     name: i18n('Port forwarding'),
     description: i18n(
-      'Ask PIA for a forwarded port and pass incoming connections on it to your server, so a service behind the gateway can accept peers. PIA offers this only in some regions, never in the United States; Automatic then picks only regions that offer it. After turning it on, run Show Gateway Config and update the gateway in StartOS with the new config.',
+      'Ask PIA for a forwarded port and pass incoming connections on it to your server, so a service behind the gateway can accept peers. PIA offers this only in some regions, never in the United States; Automatic then picks only regions that offer it. After turning it on, run Show Gateway Config and add the gateway in StartOS with the new config. A gateway already in StartOS must be removed and added again; Update config does not make it accept incoming connections.',
     ),
     default: false,
   }),

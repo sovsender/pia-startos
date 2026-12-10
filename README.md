@@ -108,6 +108,8 @@ Automatic region selection skips regions whose server-list entry lacks `port_for
 
 The gateway config gains the line `# inbound: yes`, which makes StartOS treat the gateway as inbound/outbound: its public address (the PIA exit IP, found by StartOS's own address check through the gateway) is listed on each service interface, where the user enables it. StartOS asks the gateway for the same external port as the interface's, and it cannot change the port PIA assigns, so the service's own port must equal the forwarded port (for qBittorrent, its Set Peer Port action). StartOS's automatic port mapping (PCP, NAT-PMP, UPnP) gets no answer from the relay and falls back to the static forward, which is what the relay provides.
 
+StartOS reads `# inbound: yes` only when a gateway is added (`add_tunnel`); Update config (`update_tunnel`) keeps the type the gateway already has. A gateway imported before port forwarding was turned on therefore stays **Outbound Only** until it is removed and added again with the new config. The symptoms: the gateway has no section on any service interface, and inbound connections are counted in the relay's `PIA_PF` chains but refused by StartOS, which has no forward for `10.45.0.2` (the tracker or port checker reports "rejected" rather than a timeout).
+
 ## Installation and First-Run Flow
 
 On first install `seedKeys` generates two WireGuard keypairs (the server's and the gateway's) in a temporary subcontainer and stores them. They are never regenerated. The critical task **Set PIA Login** appears until a username and password are stored. Until then `main.ts` throws and the service does not start.
@@ -120,13 +122,13 @@ On start the supervisor installs the firewall and routing, brings up `wg0`, then
 
 Five actions, all visible. What the OS cannot express:
 
-| Action                | When                                                 | Notes                                                                                                                                          |
-| --------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `set-login`           | First setup, or after the PIA password changes       | Rewrites `store.json` and restarts the service. Safe to repeat.                                                                                |
-| `choose-region`       | Any time                                             | Region list is fetched live from PIA when the form opens; if that fails only Automatic is offered. Restarts the service.                       |
-| `set-port-forwarding` | To accept inbound connections through PIA            | Toggles `portForwarding` and restarts the service. Turning it on changes the gateway config, which must be re-imported with Update config.     |
-| `show-gateway-config` | Once, to import the gateway; again only to re-import | Returns the same config every time, plus `# inbound: yes` while port forwarding is on. It contains the gateway's private key, so it is masked. |
-| `view-status`         | Diagnosing                                           | Reads `/data/pia.status`. Only available while running.                                                                                        |
+| Action                | When                                                 | Notes                                                                                                                                                                                          |
+| --------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `set-login`           | First setup, or after the PIA password changes       | Rewrites `store.json` and restarts the service. Safe to repeat.                                                                                                                                |
+| `choose-region`       | Any time                                             | Region list is fetched live from PIA when the form opens; if that fails only Automatic is offered. Restarts the service.                                                                       |
+| `set-port-forwarding` | To accept inbound connections through PIA            | Toggles `portForwarding` and restarts the service. Turning it on changes the gateway config; a gateway already in StartOS must be removed and added again, since Update config keeps its type. |
+| `show-gateway-config` | Once, to import the gateway; again only to re-import | Returns the same config every time, plus `# inbound: yes` while port forwarding is on. It contains the gateway's private key, so it is masked.                                                 |
+| `view-status`         | Diagnosing                                           | Reads `/data/pia.status`. Only available while running.                                                                                                                                        |
 
 ## Tasks
 
