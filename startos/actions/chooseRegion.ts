@@ -15,7 +15,12 @@ async function loadRegions(): Promise<Record<string, string> | null> {
     if (!response.ok) return null
     // The body is the JSON list followed by a signature line.
     const list = JSON.parse((await response.text()).split('\n')[0]) as {
-      regions: Array<{ id: string; name: string; geo?: boolean }>
+      regions: Array<{
+        id: string
+        name: string
+        geo?: boolean
+        port_forward?: boolean
+      }>
     }
     return Object.fromEntries(
       list.regions
@@ -23,7 +28,8 @@ async function loadRegions(): Promise<Record<string, string> | null> {
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((region) => [
           region.id,
-          region.geo ? `${region.name} (virtual)` : region.name,
+          (region.geo ? `${region.name} (virtual)` : region.name) +
+            (region.port_forward ? '' : ` (${i18n('no port forwarding')})`),
         ]),
     )
   } catch {

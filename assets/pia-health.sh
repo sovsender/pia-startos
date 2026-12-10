@@ -29,5 +29,13 @@ if [ "$age" -gt "$STALE_SECONDS" ]; then
 fi
 
 region=$(jq -r '.regionName // "PIA"' /data/pia.status 2>/dev/null || echo PIA)
-echo "Connected to PIA ($region)"
+port=$(jq -r '.forwardedPort // 0' /data/pia.status 2>/dev/null || echo 0)
+port_message=$(jq -r '.portMessage // ""' /data/pia.status 2>/dev/null || echo "")
+if [ "${port:-0}" -gt 0 ]; then
+  echo "Connected to PIA ($region), forwarded port $port"
+elif [ -n "$port_message" ]; then
+  echo "Connected to PIA ($region). $port_message"
+else
+  echo "Connected to PIA ($region)"
+fi
 exit 0

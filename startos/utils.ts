@@ -31,12 +31,14 @@ AllowedIPs = ${clientAddress}/32
 
 /** The config the user imports under System → Gateways. No IPv6 address and
  *  no DNS line: StartOS then drops IPv6 for pinned services and resolves
- *  through the gateway. */
+ *  through the gateway. With port forwarding, the inbound marker makes StartOS
+ *  accept connections through the gateway. */
 export function renderGatewayConfig(
   keys: StaticKeys,
   endpoint: string,
+  inbound: boolean,
 ): string {
-  return `[Interface]
+  return `${inbound ? '# inbound: yes\n' : ''}[Interface]
 PrivateKey = ${keys.clientPrivateKey}
 Address = ${clientAddress}/32
 MTU = ${tunnelMtu}
@@ -56,4 +58,7 @@ export type PiaStatus = {
   server: string
   connectedAt: number
   renewAt: number
+  forwardedPort?: number
+  portExpiresAt?: string
+  portMessage?: string
 }

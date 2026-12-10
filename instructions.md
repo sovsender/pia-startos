@@ -25,6 +25,22 @@ PIA Relay keeps a connection to Private Internet Access open and renews it for y
 - **Choose Region** switches location. The connection restarts for a few seconds.
 - **Set PIA Login** replaces the saved username and password.
 
+## Accepting incoming connections (port forwarding)
+
+Some services, such as a torrent client, work better when other people can connect to them. PIA can forward one port to you:
+
+1. Run **Set Port Forwarding** and turn it on. PIA offers this in many regions but never in the United States; with **Automatic** region selection the relay picks only regions that offer it.
+2. Run **Show Gateway Config** again. The config now carries an extra first line that lets the gateway accept incoming connections. StartOS reads that line only when a gateway is added, so if the relay gateway is already in StartOS, **Update config** is not enough; remove it and add it again:
+   1. Stop the services that use the relay gateway, so nothing goes out over your home connection meanwhile, and on each one's **Outbound Traffic** tab choose a different gateway. StartOS refuses to remove a gateway that is in use, including the server's default outbound gateway.
+   2. In **System → Gateways**, open the relay gateway's **More** menu and choose **Remove**.
+   3. Choose **Add** and paste the new config. The gateway's type now reads **Inbound/Outbound**.
+   4. Choose the gateway again on each service's **Outbound Traffic** tab, then start the services.
+3. Run **View Status** and note the **Forwarded port**.
+4. In the service that should accept connections, set its listening port to that number. For qBittorrent, run its **Set Peer Port** action.
+5. In that service's **Interfaces** tab, open the interface (for qBittorrent, **BitTorrent Peers**), find the relay gateway's section and switch on its **Public** IPv4 address. StartOS then asks for a port forwarding rule; the relay already provides it, so its port test shows a check. If the relay gateway has no section there, it is still **Outbound Only** (see step 2).
+
+PIA keeps the same port for about two months, then gives a new one. When **View Status** shows a different port, repeat step 4.
+
 Roughly every twelve hours the relay renews its connection with PIA. During those few seconds, services using the gateway have no connection rather than falling back to your normal one.
 
 If the relay or the PIA tunnel is down, services using its gateway lose their connection until it is back. Nothing is rerouted through your home connection.
@@ -33,6 +49,6 @@ The relay carries IPv4 only. IPv6 traffic from services using the gateway is dro
 
 ## Limitations
 
-- Port forwarding is not supported, so a service that wants inbound connections through PIA (for example slskd peers connecting to you) works outbound only.
+- Port forwarding gives one port, chosen by PIA, and not in United States regions.
 - Your PIA password is stored in this service's data and is included in its backups.
 - Do not enable a public address on the **Relay Endpoint** interface. It only needs to be reachable from your own server.
