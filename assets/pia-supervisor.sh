@@ -4,11 +4,13 @@
 #   wg0  a static server. StartOS imports its client config once as an
 #        outbound-only gateway. Its keys never change.
 #   pia  a client to Private Internet Access. This script logs in, registers a
-#        fresh key and brings the tunnel up, then keeps that tunnel for as long
-#        as it handshakes: PIA's token is needed only to register a key or ask
-#        for a port, not to keep a tunnel, and every rebuild can change the
-#        exit address. When the tunnel stops handshaking it reconnects, to the
-#        same server first ($SERVER_FILE), then to the next.
+#        key and brings the tunnel up, then keeps that tunnel for as long as it
+#        handshakes: PIA's token is needed only to register a key or ask for a
+#        port, not to keep a tunnel. PIA ties the exit address to the key, so
+#        the working tunnel's key and config are saved ($TUNNEL_FILE) and tried
+#        first on the next start or reconnect; only when PIA no longer accepts
+#        them does it register a new key, on the same server first
+#        ($SERVER_FILE), then on the next.
 #
 # With port forwarding on, it also asks PIA for a forwarded port, keeps it
 # bound every 15 minutes, and forwards that port from `pia` to the StartOS end
@@ -25,6 +27,7 @@ STATUS=/data/pia.status
 SERVER_CONF=/data/wg0.conf
 PIA_CONF=/run/pia.conf
 SERVER_FILE=/data/pia-server
+TUNNEL_FILE=/data/pia-tunnel.json
 CA=/usr/local/share/pia/ca.rsa.4096.crt
 SERVERLIST_URL='https://serverlist.piaservers.net/vpninfo/servers/v6'
 TOKEN_URL='https://www.privateinternetaccess.com/api/client/v2/token'
@@ -32,11 +35,14 @@ PF_FILE=/data/pia-pf.json
 CLIENT_ADDRESS=10.45.0.2
 TABLE=51888
 PF_RULE_PRIORITY=99
+CHECK_RULE_PRIORITY=98
+CHECK_HOST=serverlist.piaservers.net
 PF_BIND_SECONDS=900
 PF_REUSE_MARGIN=86400 # get a new port when the old one expires within a day
 PF_RETRY_SECONDS=300
 TOKEN_SECONDS=82800 # PIA tokens last 24 hours; log in again after 23
 STALE_SECONDS=180
+REUSE_HANDSHAKE_SECONDS=15
 GRACE_SECONDS=60
 POLL_SECONDS=10
 
@@ -373,8 +379,104 @@ keep_port_forward() {
 
 # --- Connect and monitor -----------------------------------------------------
 
+# Brings up `pia` from $PIA_CONF and waits up to $1 seconds for a handshake.
+# Returns 2 when the interface would not come up, 1 without a handshake.
+pia_up() {
+  local limit=$1 waited=0 last
+  wg-quick down "$PIA_CONF" >/dev/null 2>&1 || true
+  wg-quick up "$PIA_CONF" >/dev/null 2>&1 || return 2
+  ip route replace default dev pia table "$TABLE"
+  while [ "$waited" -lt "$limit" ]; do
+    last=$(wg show pia latest-handshakes | awk '{print $2}' | head -1)
+    [ -n "${last:-}" ] && [ "$last" -gt 0 ] && return 0
+    sleep_interruptible 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
+# A handshake shows PIA still knows the key, not that it still routes for it:
+# fetch PIA's server list through the tunnel.
+tunnel_carries() {
+  local addr rc
+  addr=$(getent ahostsv4 "$CHECK_HOST" | awk 'NR == 1 {print $1}')
+  [ -n "$addr" ] || return 1
+  ip rule del priority "$CHECK_RULE_PRIORITY" 2>/dev/null || true
+  ip rule add to "$addr" lookup "$TABLE" priority "$CHECK_RULE_PRIORITY"
+  curl -fsS --max-time 10 -o /dev/null --resolve "$CHECK_HOST:443:$addr" \
+    "$SERVERLIST_URL" 2>/dev/null
+  rc=$?
+  ip rule del priority "$CHECK_RULE_PRIORITY" 2>/dev/null || true
+  return "$rc"
+}
+
+# The settings a saved tunnel was made for. A different account, region or
+# port-forwarding choice makes it unusable.
+tunnel_settings() {
+  jq -c '{account: (.piaUsername // ""), region: (.region // "auto"),
+    portForwarding: (.portForwarding // false)}' "$STORE"
+}
+
+save_tunnel() {
+  (
+    umask 077
+    jq -n --rawfile conf "$PIA_CONF" --argjson settings "$(tunnel_settings)" \
+      --arg cn "$server_cn" --arg ip "$server_ip" \
+      --arg regionName "$region_name" --arg regionPf "$region_pf" \
+      '{settings: $settings, cn: $cn, ip: $ip, regionName: $regionName,
+        regionPf: $regionPf, conf: $conf}' >"$TUNNEL_FILE.tmp"
+  ) && mv "$TUNNEL_FILE.tmp" "$TUNNEL_FILE"
+}
+
+# Brings the saved tunnel back up with its old key, which keeps the exit
+# address. Discards it when PIA no longer accepts or routes for it.
+reuse_tunnel() {
+  [ -f "$TUNNEL_FILE" ] || return 1
+  if [ "$(jq -c .settings "$TUNNEL_FILE" 2>/dev/null)" != "$(tunnel_settings)" ]; then
+    rm -f "$TUNNEL_FILE"
+    return 1
+  fi
+  server_cn=$(jq -r .cn "$TUNNEL_FILE")
+  server_ip=$(jq -r .ip "$TUNNEL_FILE")
+  region_name=$(jq -r .regionName "$TUNNEL_FILE")
+  region_pf=$(jq -r .regionPf "$TUNNEL_FILE")
+  (
+    umask 077
+    jq -r .conf "$TUNNEL_FILE" >"$PIA_CONF"
+  ) || return 1
+  # Port forwarding logs in when it needs a new signature.
+  pia_token=""
+  token_at=0
+
+  write_status connecting "Reconnecting to $region_name with the saved key"
+  if pia_up "$REUSE_HANDSHAKE_SECONDS" && tunnel_carries; then
+    log "reusing the saved key on $region_name"
+    return 0
+  fi
+  log "the saved key no longer works on $region_name; registering a new one"
+  teardown_pia
+  rm -f "$TUNNEL_FILE"
+  return 1
+}
+
+tunnel_up() {
+  connected_at=$(date +%s)
+  printf '%s' "$server_cn" >"$SERVER_FILE"
+  save_tunnel
+  start_port_forward
+  write_status connected "Connected to $region_name"
+  log "connected to $region_name ($server_ip)"
+}
+
 connect_pia() {
   local token entry cn rc
+
+  # The first attempt after a start, or after a tunnel that ran for a while,
+  # tries the saved key.
+  if [ "$attempt" -eq 0 ] && reuse_tunnel; then
+    tunnel_up
+    return 0
+  fi
 
   write_status connecting "Logging in to PIA"
   token=$(pia_login)
@@ -408,30 +510,15 @@ connect_pia() {
     return 1
   }
 
-  wg-quick down "$PIA_CONF" >/dev/null 2>&1 || true
-  if ! wg-quick up "$PIA_CONF" >/dev/null 2>&1; then
-    write_status error "Could not bring up the PIA tunnel"
-    return 1
-  fi
-  ip route replace default dev pia table "$TABLE"
-
-  # Wait for the first handshake.
-  local waited=0
-  while [ "$waited" -lt 30 ]; do
-    local last
-    last=$(wg show pia latest-handshakes | awk '{print $2}' | head -1)
-    if [ -n "${last:-}" ] && [ "$last" -gt 0 ]; then
-      connected_at=$(date +%s)
-      printf '%s' "$server_cn" >"$SERVER_FILE"
-      start_port_forward
-      write_status connected "Connected to $region_name"
-      log "connected to $region_name ($server_ip)"
-      return 0
-    fi
-    sleep_interruptible 1
-    waited=$((waited + 1))
-  done
-  write_status error "No handshake from $region_name"
+  pia_up 30
+  case $? in
+  0)
+    tunnel_up
+    return 0
+    ;;
+  2) write_status error "Could not bring up the PIA tunnel" ;;
+  *) write_status error "No handshake from $region_name" ;;
+  esac
   return 1
 }
 
@@ -471,8 +558,9 @@ fi
 while [ "$stopping" -eq 0 ]; do
   if connect_pia; then
     # monitor_pia returns only when the tunnel failed or the service is
-    # stopping. The next attempt starts with the same server ($SERVER_FILE);
-    # if that fails too, later attempts move on through the list.
+    # stopping. The next attempt tries the saved key ($TUNNEL_FILE), then a
+    # new key on the same server ($SERVER_FILE); if that fails too, later
+    # attempts move on through the list.
     # A tunnel that failed within ten minutes counts against its server, so
     # one that keeps dropping is not retried forever.
     attempt=0
