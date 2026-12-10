@@ -1,18 +1,18 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.2.0:1',
+  version: '0.2.1:0',
   releaseNotes: {
     en_US:
-      'New Set Port Forwarding action: the relay can ask PIA for a forwarded port and pass incoming connections on it to your server, so a service such as a torrent client can accept peers through PIA. View Status shows the port. Not available in United States regions. A relay gateway already in StartOS must be removed and added again with the new config to accept incoming connections; Update config is not enough.',
+      'The relay no longer rebuilds its PIA tunnel every 12 hours. It keeps one tunnel for as long as it works, so services using the gateway keep the same public address, which private trackers that register your address need. When the tunnel does fail, it reconnects to the same PIA server first. View Status no longer shows a next renewal.',
     es_ES:
-      'Nueva acción Configurar reenvío de puertos: el relé puede pedir a PIA un puerto reenviado y pasar a tu servidor las conexiones entrantes en él, para que un servicio como un cliente de torrents acepte pares a través de PIA. Ver estado muestra el puerto. No disponible en regiones de Estados Unidos. Una puerta de enlace del relé que ya está en StartOS debe eliminarse y agregarse de nuevo con la nueva configuración para aceptar conexiones entrantes; Actualizar configuración no basta.',
+      'El relé ya no reconstruye su túnel de PIA cada 12 horas. Mantiene un túnel mientras funcione, así que los servicios que usan la puerta de enlace conservan la misma dirección pública, que necesitan los trackers privados que registran tu dirección. Si el túnel falla, se reconecta primero al mismo servidor de PIA. Ver estado ya no muestra una próxima renovación.',
     de_DE:
-      'Neue Aktion Portweiterleitung festlegen: Das Relay kann bei PIA einen weitergeleiteten Port anfordern und eingehende Verbindungen darauf an Ihren Server weitergeben, damit ein Dienst wie ein Torrent-Client Peers über PIA annehmen kann. Status anzeigen zeigt den Port. In Regionen der USA nicht verfügbar. Ein Relay-Gateway, das bereits in StartOS ist, muss entfernt und mit der neuen Konfiguration neu hinzugefügt werden, um eingehende Verbindungen anzunehmen; Konfiguration aktualisieren reicht nicht.',
+      'Das Relay baut seinen PIA-Tunnel nicht mehr alle 12 Stunden neu auf. Es behält einen Tunnel, solange er funktioniert, sodass Dienste über das Gateway dieselbe öffentliche Adresse behalten, die private Tracker brauchen, die Ihre Adresse registrieren. Fällt der Tunnel aus, verbindet es sich zuerst wieder mit demselben PIA-Server. Status anzeigen zeigt keine nächste Erneuerung mehr.',
     pl_PL:
-      'Nowa akcja Ustaw przekierowanie portu: przekaźnik może poprosić PIA o przekierowany port i przekazywać przychodzące na nim połączenia do serwera, aby usługa taka jak klient torrent mogła przyjmować peerów przez PIA. Zobacz stan pokazuje port. Niedostępne w regionach Stanów Zjednoczonych. Bramę przekaźnika, która jest już w StartOS, trzeba usunąć i dodać ponownie z nową konfiguracją, aby przyjmowała połączenia przychodzące; Zaktualizuj konfigurację nie wystarczy.',
+      'Przekaźnik nie odbudowuje już tunelu PIA co 12 godzin. Utrzymuje jeden tunel, dopóki działa, więc usługi korzystające z bramy zachowują ten sam adres publiczny, którego potrzebują prywatne trackery rejestrujące Twój adres. Gdy tunel przestanie działać, łączy się najpierw ponownie z tym samym serwerem PIA. Zobacz stan nie pokazuje już następnego odnowienia.',
     fr_FR:
-      'Nouvelle action Définir la redirection de port : le relais peut demander à PIA un port redirigé et transmettre à votre serveur les connexions entrantes sur ce port, afin qu’un service comme un client torrent accepte des pairs via PIA. Voir l’état indique le port. Indisponible dans les régions des États-Unis. Une passerelle du relais déjà présente dans StartOS doit être supprimée puis ajoutée à nouveau avec la nouvelle configuration pour accepter les connexions entrantes ; Mettre à jour la configuration ne suffit pas.',
+      'Le relais ne reconstruit plus son tunnel PIA toutes les 12 heures. Il garde un même tunnel tant qu’il fonctionne, afin que les services qui utilisent la passerelle gardent la même adresse publique, dont ont besoin les trackers privés qui enregistrent votre adresse. Si le tunnel tombe, il se reconnecte d’abord au même serveur PIA. Voir l’état n’affiche plus de prochain renouvellement.',
   },
   migrations: {
     up: async ({ effects }) => {},

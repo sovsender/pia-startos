@@ -14,7 +14,7 @@ export const viewStatus = sdk.Action.withoutInput(
   async () => ({
     name: i18n('View Status'),
     description: i18n(
-      'Show whether the relay is connected to PIA and when it will next renew.',
+      'Show whether the relay is connected to PIA, which server it uses and since when.',
     ),
     warning: null,
     allowedStatuses: 'only-running',
@@ -58,7 +58,6 @@ export const viewStatus = sdk.Action.withoutInput(
           ),
           single(i18n('Server'), status.server || i18n('Not available yet')),
           single(i18n('Connected since'), when(status.connectedAt)),
-          single(i18n('Next renewal'), when(status.renewAt)),
           single(
             i18n('Forwarded port'),
             status.forwardedPort
